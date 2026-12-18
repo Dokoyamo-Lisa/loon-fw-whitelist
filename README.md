@@ -36,6 +36,8 @@ Then:
 
 3. Compare it with the whitelist in po0's console.
 
+For an existing installation, refresh the plugin and check that **API base URL** is `https://43.142.1.200`. If Loon kept a saved value for the old address, update that field. Keep your existing **po0 tokens** values.
+
 What this README says about how po0 behaves server-side comes from po0fw's comments, not from po0's documentation.
 
 ## Install for your own server
