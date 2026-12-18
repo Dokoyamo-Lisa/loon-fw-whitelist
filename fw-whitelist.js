@@ -26,7 +26,7 @@
  *
  * Arguments (from the plugin's [Argument] section):
  *   api    — base URL of your server, e.g. https://fw.example.com
- *   backup — optional HTTPS base URL for a single failover attempt.
+ *   backup — optional HTTPS base URL that uses the same retry policy as api.
  *   tokens — one or more tokens separated by , | ; or whitespace.
  *            Append @N to pin that token's entry to slot N: abc123@0
  *   notify — "once" (default): one success notification per network. Then
@@ -41,8 +41,8 @@
 /*
  * Units: every time value in this script is in MILLISECONDS, like
  * Date.now(), setTimeout() and Loon's $httpClient `timeout` option
- * (whose default is 5000). Only the plugin's `timeout=60` on each script
- * line is in SECONDS: it is how long Loon lets one run last before
+ * (whose default is 5000). The plugin's `timeout` on each script line
+ * is in SECONDS: it is how long Loon lets one run last before
  * killing it.
  */
 var SECOND_MS = 1000;
@@ -52,9 +52,9 @@ var TIMEOUT_MS = 10 * SECOND_MS;
 // network-changed fires the moment the interface switches, before the new
 // network has a route and DNS; wait this long first.
 var SETTLE_MS = 3 * SECOND_MS;
-// On a network error, retry after each of these delays. Worst case:
-// 3s settle + 3 primary attempts x 10s + 3s + 6s + 10s backup = 52s, under the plugin's
-// timeout=60 (seconds).
+// On a network error, retry after each of these delays. Each endpoint can
+// take up to 39s (3 x 10s + 3s + 6s). With 3s to settle the network, the
+// two-endpoint run takes up to 81s, within the po0 plugin's 90s timeout.
 var RETRY_DELAYS_MS = [3 * SECOND_MS, 6 * SECOND_MS];
 // While connected, re-POST this often so evicted entries come back.
 var REFRESH_MS = 60 * SECOND_MS;
@@ -67,9 +67,9 @@ var MIN_RECONNECT_GAP_MS = 45 * SECOND_MS;
 // Cap on the remembered "usual" tick gap, so one long outage doesn't hide
 // the next reconnect.
 var MAX_TICK_GAP_MS = 5 * 60 * SECOND_MS;
-// A POST run older than this is assumed dead: Loon kills runs after the
-// plugin's timeout=60 (seconds), so 70s is safely past that.
+// Treat a run as stale 10s after its plugin's 60s or 90s run limit.
 var INFLIGHT_STALE_MS = 70 * SECOND_MS;
+var INFLIGHT_WITH_BACKUP_STALE_MS = 100 * SECOND_MS;
 
 var K = {
   state: "fwwl_state_", // + token index: "ip|ok" from the last run
@@ -231,7 +231,7 @@ function whitelist(api, backup, item, runId) {
     if (isSuperseded(runId)) return { superseded: true };
     if (!backup || (!r.error && !(r.status >= 500 && r.status <= 599))) return r;
     via = "backup: ";
-    return post(backup + path);
+    return postWithRetry(backup + path, runId);
   });
 
   return response.then(function (r) {
@@ -241,7 +241,7 @@ function whitelist(api, backup, item, runId) {
       return {
         ok: false,
         exhausted: true,
-        msg: via ? via + r.error : "failed after " + (RETRY_DELAYS_MS.length + 1) + " attempts: " + r.error,
+        msg: via + "failed after " + (RETRY_DELAYS_MS.length + 1) + " attempts: " + r.error,
       };
     }
 
@@ -290,13 +290,13 @@ function checkTick(now) {
 }
 
 // Returns why this run should send requests, or null to exit quietly.
-function reasonToRun(trigger, now) {
+function reasonToRun(trigger, now, staleAfter) {
   if (trigger === "manual") return "manual";
   if (trigger === "network") return "network";
 
   if (checkTick(now)) return "reconnect";
   var started = getNum(K.inflight);
-  if (started !== null && now - started < INFLIGHT_STALE_MS) return null; // a run is working
+  if (started !== null && now - started < staleAfter) return null; // a run is working
   var lastPost = getNum(K.lastPost);
   if (lastPost === null || now - lastPost >= REFRESH_MS - REFRESH_SLACK_MS) return "refresh";
   return null;
@@ -339,7 +339,7 @@ function main() {
 
   var now = Date.now();
   var trigger = detectTrigger();
-  var reason = reasonToRun(trigger, now);
+  var reason = reasonToRun(trigger, now, backup ? INFLIGHT_WITH_BACKUP_STALE_MS : INFLIGHT_STALE_MS);
   if (!reason) {
     // Routine tick: nothing to send. Logged so Loon's script log shows the
     // cron is alive.

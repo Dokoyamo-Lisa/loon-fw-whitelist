@@ -38,7 +38,7 @@ Then:
 
 For an existing installation, refresh the plugin and check that **API base URL** is `https://43.142.1.200`. If Loon kept a saved value for the old address, update that field. Keep your existing **po0 tokens** values.
 
-The po0 preset uses `https://124.221.69.228` as its **Backup API base URL**. If the primary still has a network error after three attempts or returns HTTP 5xx, the plugin tries the backup once with the same token and slot. Both requests go DIRECT. The script marks backup results with `backup:` in the log and in any notification. Each run starts with the primary API.
+The po0 preset uses `https://124.221.69.228` as its **Backup API base URL**. If the primary still has a network error after three attempts or returns HTTP 5xx, the plugin switches to the backup for that token. Both endpoints use the same token, slot, DIRECT routing, 10-second request timeout, and two network-error retries after 3 and 6 seconds. Both responses are checked against the same whitelist rules. The script marks backup results with `backup:` in the log and in any notification. Each run starts with the primary API.
 
 What this README says about how po0 behaves server-side comes from po0fw's comments, not from po0's documentation.
 
@@ -58,8 +58,8 @@ Your server needs to implement the contract below. Then either:
    - The script tells these apart by tag, which Loon gives it as `$script.name`.
    - The plugin files deliberately stay plain: a 5-field cron, no comment lines inside sections, no `#!icon`, and no commas inside `desc=` text. An earlier version with a 6-field 15-second cron and those extras was reported never to start its automatic scripts.
    - Before Loon 3.5.1 (983), Loon ran only the **first** `network-changed` script in your config. In 983 and later, every enabled one runs.
-   - **Units:** the script works in milliseconds everywhere, including Loon's `$httpClient` `timeout` option. Passing `10` there means 10 ms, which caused the earlier `NSURLErrorDomain Code=-1001` timeouts. Only the plugin's `timeout=60` is in seconds.
-2. **One call per token:** `POST <api>/api/firewall/<token>/add` with an empty body. The server reads your IP from the connection itself.
+   - **Units:** the script works in milliseconds everywhere, including Loon's `$httpClient` `timeout` option. Passing `10` there means 10 ms, which caused the earlier `NSURLErrorDomain Code=-1001` timeouts. The plugin's script time limit is in seconds (90 for po0, 60 for the custom preset).
+2. **Request per token:** `POST <api>/api/firewall/<token>/add` with an empty body. The server reads your IP from the connection itself.
 3. **DIRECT rule.** Without it, Loon might send the request through your proxy, and the server would whitelist the proxy's exit IP.
 4. **Check the reply.** You count as whitelisted if `currentIp` matches a `whitelist` entry, exactly or within the same /24.
 5. **Notifications** (the **Notify** setting):
