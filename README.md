@@ -38,6 +38,8 @@ Then:
 
 For an existing installation, refresh the plugin and check that **API base URL** is `https://43.142.1.200`. If Loon kept a saved value for the old address, update that field. Keep your existing **po0 tokens** values.
 
+The po0 preset uses `https://124.221.69.228` as its **Backup API base URL**. If the primary still has a network error after three attempts or returns HTTP 5xx, the plugin tries the backup once with the same token and slot. Both requests go DIRECT. The script marks backup results with `backup:` in the log and in any notification. Each run starts with the primary API.
+
 What this README says about how po0 behaves server-side comes from po0fw's comments, not from po0's documentation.
 
 ## Install for your own server

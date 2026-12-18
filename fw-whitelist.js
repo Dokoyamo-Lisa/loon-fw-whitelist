@@ -26,6 +26,7 @@
  *
  * Arguments (from the plugin's [Argument] section):
  *   api    — base URL of your server, e.g. https://fw.example.com
+ *   backup — optional HTTPS base URL for a single failover attempt.
  *   tokens — one or more tokens separated by , | ; or whitespace.
  *            Append @N to pin that token's entry to slot N: abc123@0
  *   notify — "once" (default): one success notification per network. Then
@@ -52,7 +53,7 @@ var TIMEOUT_MS = 10 * SECOND_MS;
 // network has a route and DNS; wait this long first.
 var SETTLE_MS = 3 * SECOND_MS;
 // On a network error, retry after each of these delays. Worst case:
-// 3s settle + 3 attempts x 10s timeout + 3s + 6s = 42s, under the plugin's
+// 3s settle + 3 primary attempts x 10s + 3s + 6s + 10s backup = 52s, under the plugin's
 // timeout=60 (seconds).
 var RETRY_DELAYS_MS = [3 * SECOND_MS, 6 * SECOND_MS];
 // While connected, re-POST this often so evicted entries come back.
@@ -222,18 +223,25 @@ function postWithRetry(url, runId) {
   return tryOnce();
 }
 
-function whitelist(api, item, runId) {
-  var url = api + "/api/firewall/" + encodeURIComponent(item.token) + "/add";
-  if (item.slot !== null) url += "?slot=" + item.slot;
+function whitelist(api, backup, item, runId) {
+  var path = "/api/firewall/" + encodeURIComponent(item.token) + "/add";
+  if (item.slot !== null) path += "?slot=" + item.slot;
+  var via = "";
+  var response = postWithRetry(api + path, runId).then(function (r) {
+    if (isSuperseded(runId)) return { superseded: true };
+    if (!backup || (!r.error && !(r.status >= 500 && r.status <= 599))) return r;
+    via = "backup: ";
+    return post(backup + path);
+  });
 
-  return postWithRetry(url, runId).then(function (r) {
+  return response.then(function (r) {
     if (r.superseded) return { superseded: true };
     // Still a network error after every retry: flag it so it always notifies.
     if (r.error) {
       return {
         ok: false,
         exhausted: true,
-        msg: "failed after " + (RETRY_DELAYS_MS.length + 1) + " attempts: " + r.error,
+        msg: via ? via + r.error : "failed after " + (RETRY_DELAYS_MS.length + 1) + " attempts: " + r.error,
       };
     }
 
@@ -242,11 +250,11 @@ function whitelist(api, item, runId) {
       data = JSON.parse(r.body);
     } catch (e) {}
 
-    if (r.status === 403) return { ok: false, msg: "slot conflict: this IP already holds another slot" };
+    if (r.status === 403) return { ok: false, msg: via + "slot conflict: this IP already holds another slot" };
     if (r.status !== 200 || !data) {
-      return { ok: false, msg: "HTTP " + r.status + ": " + String(r.body).slice(0, 80) };
+      return { ok: false, msg: via + "HTTP " + r.status + ": " + String(r.body).slice(0, 80) };
     }
-    if (data.enabled === false) return { ok: false, ip: data.currentIp, msg: "firewall disabled" };
+    if (data.enabled === false) return { ok: false, ip: data.currentIp, msg: via + "firewall disabled" };
 
     // Entries may be {ip, slot} objects or plain strings.
     var entries = (data.whitelist || []).map(function (e) {
@@ -259,7 +267,7 @@ function whitelist(api, item, runId) {
     return {
       ok: listed,
       ip: data.currentIp,
-      msg: (listed ? "listed " : "NOT listed ") + entries.length + "/" + data.limit,
+      msg: via + (listed ? "listed " : "NOT listed ") + entries.length + "/" + data.limit,
       entries: entries,
     };
   });
@@ -319,6 +327,8 @@ function shouldNotify(mode, reason, summary) {
 function main() {
   var args = readArgs();
   var api = String(args.api || "").replace(/\/+$/, "");
+  var backup = String(args.backup || "").trim().replace(/\/+$/, "");
+  if (!/^https:\/\//i.test(backup) || backup === api) backup = "";
   var tokens = parseTokens(args.tokens);
   var mode = String(args.notify || "once").toLowerCase();
 
@@ -358,7 +368,7 @@ function main() {
       if (isSuperseded(runId)) return null;
       return Promise.all(
         tokens.map(function (t) {
-          return whitelist(api, t, runId);
+          return whitelist(api, backup, t, runId);
         })
       );
     })
